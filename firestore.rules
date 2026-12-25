@@ -1,0 +1,190 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ==========================================
+    // HELPER FUNCTIONS
+    // ==========================================
+
+    // Checks if the request is authenticated
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Fetches the user document from the 'users' collection
+    function getUserData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    // Checks if the authenticated user has a specific role
+    function hasRole(role) {
+      return isAuthenticated() && getUserData().role == role;
+    }
+
+    // ==========================================
+    // USER PROFILES Rules
+    // ==========================================
+    match /users/{userId} {
+      // Users can view their own profile, and auditors can view all profiles
+      allow read: if isAuthenticated() && (request.auth.uid == userId || hasRole('drc_auditor'));
+
+      // Users can register their own profile, but only as 'area_misional' to avoid role escalation.
+      allow create: if isAuthenticated() 
+        && request.auth.uid == userId 
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.role == 'area_misional'
+        && request.resource.data.email is string
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0
+        && request.resource.data.name.size() < 200;
+
+      // Users can edit their name or email, but cannot modify their role (prevents privilege escalation)
+      allow update: if isAuthenticated() 
+        && request.auth.uid == userId 
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'uid', 'createdAt']))
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0
+        && request.resource.data.name.size() < 200;
+
+      // Profiles cannot be deleted directly via Client SDK
+      allow delete: if false;
+    }
+
+    // ==========================================
+    // ITA EVIDENCE Rules
+    // ==========================================
+    match /artifacts/{appId}/public/data/ita_evidences/{evidenceId} {
+      
+      // Reading: drc_auditor can view all, area_misional can only view their own
+      allow read: if isAuthenticated() && (
+        hasRole('drc_auditor') || 
+        (hasRole('area_misional') && resource.data.userId == request.auth.uid)
+      );
+
+      // Creating: Only area_misional can submit evidence, with strict schema validation
+      // Creating: Only area_misional can submit evidence, with strict schema validation
+      allow create: if isAuthenticated() 
+        && hasRole('area_misional')
+        // Enforce ownership
+        && request.resource.data.userId == request.auth.uid
+        // Valid initial status and audit fields
+        && request.resource.data.status == 'Pendiente Revisión'
+        && request.resource.data.rejectReason == null
+        && request.resource.data.auditDate == null
+        && request.resource.data.auditorRole == null
+        && request.resource.data.get('correctionNote', null) == null
+        // Type safety & Size limitations (Storage Abuse prevention)
+        && request.resource.data.id is string
+        && request.resource.data.id == evidenceId
+        && request.resource.data.numeral is string
+        && request.resource.data.numeral.size() > 0
+        && request.resource.data.numeral.size() < 20
+        && request.resource.data.url is string
+        && request.resource.data.url.size() > 0
+        && request.resource.data.url.size() < 2048
+        && request.resource.data.description is string
+        && request.resource.data.description.size() < 5000
+        && request.resource.data.userName is string
+        && request.resource.data.userName.size() > 0
+        && request.resource.data.userName.size() < 200
+        && request.resource.data.timestamp is string;
+
+      // Updating: Strict segregation of concerns between reporter and auditor
+      allow update: if isAuthenticated() && (
+        // CASE 1: The creator (area_misional) updates their report (either pending or correcting rejected)
+        (
+          hasRole('area_misional')
+          && resource.data.userId == request.auth.uid
+          && resource.data.status in ['Pendiente Revisión', 'Rechazado']
+          // Ensure ownership remains unchanged
+          && request.resource.data.userId == request.auth.uid
+          && request.resource.data.id == resource.data.id
+          && request.resource.data.timestamp is string
+          // Can reset status to 'Pendiente Revisión'
+          && request.resource.data.status == 'Pendiente Revisión'
+          && request.resource.data.rejectReason == null
+          && request.resource.data.auditDate == null
+          && request.resource.data.auditorRole == null
+          // Field validation for editable properties
+          && request.resource.data.numeral is string
+          && request.resource.data.numeral.size() > 0
+          && request.resource.data.numeral.size() < 20
+          && request.resource.data.url is string
+          && request.resource.data.url.size() > 0
+          && request.resource.data.url.size() < 2048
+          && request.resource.data.description is string
+          && request.resource.data.description.size() < 5000
+          && request.resource.data.userName is string
+          && request.resource.data.userName.size() > 0
+          && request.resource.data.userName.size() < 200
+          // Optional correctionNote validation
+          && (request.resource.data.get('correctionNote', null) == null || (request.resource.data.correctionNote is string && request.resource.data.correctionNote.size() < 2000))
+        ) 
+        ||
+        // CASE 2: The auditor (drc_auditor) reviews and updates the state of the evidence
+        (
+          hasRole('drc_auditor')
+          // Cannot modify any of the reporter's fields (tamper proofing)
+          && request.resource.data.id == resource.data.id
+          && request.resource.data.numeral == resource.data.numeral
+          && request.resource.data.url == resource.data.url
+          && request.resource.data.description == resource.data.description
+          && request.resource.data.userId == resource.data.userId
+          && request.resource.data.userName == resource.data.userName
+          && request.resource.data.timestamp == resource.data.timestamp
+          // Auditor cannot tamper with correctionNote
+          && request.resource.data.get('correctionNote', null) == resource.data.get('correctionNote', null)
+          // Auditor fields validation
+          && request.resource.data.status in ['Pendiente Revisión', 'Aprobado', 'Rechazado']
+          && request.resource.data.auditorRole == 'Dirección de Relación con el Ciudadano'
+          && request.resource.data.auditDate is string
+          && request.resource.data.auditDate.size() > 0
+          // Reject reason constraint based on status
+          && (request.resource.data.status == 'Rechazado' 
+              ? (request.resource.data.rejectReason is string && request.resource.data.rejectReason.size() > 0 && request.resource.data.rejectReason.size() < 2000) 
+              : request.resource.data.rejectReason == null)
+        )
+      );
+
+      // Deleting: Only area_misional can delete, and only if it is still pending review or rejected
+      allow delete: if isAuthenticated()
+        && hasRole('area_misional')
+        && resource.data.userId == request.auth.uid
+        && resource.data.status in ['Pendiente Revisión', 'Rechazado'];
+    }
+
+    // ==========================================
+    // CONFIGURATION Rules
+    // ==========================================
+    match /artifacts/{appId}/public/data/ita_configs/{configId} {
+      // Reading: Anyone authenticated can read the configurations (both auditor and area_misional)
+      allow read: if isAuthenticated();
+      
+      // Writing: Only drc_auditor can write/update configurations
+      allow write: if isAuthenticated() && hasRole('drc_auditor');
+    }
+
+    // ==========================================
+    // ITA PERIODS Rules (Vigencias Anuales)
+    // ==========================================
+    match /artifacts/{appId}/public/data/ita_periods/{periodId} {
+      // Reading: Anyone authenticated can view periods
+      allow read: if isAuthenticated();
+      
+      // Writing/Deleting: Only drc_auditor can manage periods
+      allow write: if isAuthenticated() && hasRole('drc_auditor');
+    }
+
+    // ==========================================
+    // ITA NUMERALS Rules (Parametrización por Numeral)
+    // ==========================================
+    match /artifacts/{appId}/public/data/ita_numerals/{numeralId} {
+      // Reading: Anyone authenticated can read numerals
+      allow read: if isAuthenticated();
+      
+      // Writing/Deleting: Only drc_auditor can manage numerals
+      allow write: if isAuthenticated() && hasRole('drc_auditor');
+    }
+  }
+}
+

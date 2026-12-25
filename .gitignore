@@ -1,0 +1,38 @@
+# Dependencias
+node_modules/
+validator_service/.venv/
+validator_service/venv/
+validator_service/__pycache__/
+*.py[cod]
+__pycache__/
+
+# Compilación y build
+dist/
+dist-ssr/
+*.local
+
+# Variables de entorno y secretos
+.env
+.env.*
+!.env.example
+
+# Firebase
+.firebase/
+firebase-debug.log
+firestore-debug.log
+ui-debug.log
+
+# Logs y temporales
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Sistema operativo / Editor
+.DS_Store
+.vscode/
+.idea/
+*.swp
+*.swo
